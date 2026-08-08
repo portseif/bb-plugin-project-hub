@@ -10,7 +10,7 @@
     "name": "Project Hub",
     "description": "Folder, repo changes, latest commit, actions, docs, and notes for the current project.",
     "branding": {
-      "icon": "Compass"
+      "icon": "FolderGit"
     },
     "server": "./server.ts",
     "app": "./app.tsx"
