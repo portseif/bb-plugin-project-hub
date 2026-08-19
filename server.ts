@@ -11,11 +11,23 @@ import {
   NOTE_MIGRATIONS,
   upsertNote,
 } from "./lib/notes";
+import {
+  collectProjectScripts,
+  detectPackageManager,
+  type ProjectScript,
+} from "./lib/scripts";
 
 const DEFAULT_DOC_LIMIT = 40;
 const WORKSPACE_FILE_SCAN_LIMIT = 2000;
 const MAX_CHANGED_FILES = 100;
 const MAX_DOC_BYTES = 512 * 1024;
+/**
+ * No listing API returns mtimes, so a timestamp costs one `files.read` per
+ * doc. Bounded here, and the shortfall is reported rather than hidden.
+ */
+const MTIME_SCAN_LIMIT = 24;
+const TERMINAL_COLS = 120;
+const TERMINAL_ROWS = 30;
 
 const projectInput = z.object({ projectId: z.string().min(1) }).strict();
 
@@ -84,20 +96,37 @@ export const rpcContract = defineRpcContract({
     output: z.object({ projectId: z.string().nullable() }),
   },
   overview: { input: projectInput, output: overviewSchema },
-  actions: {
+  scripts: {
     input: projectInput,
     output: z.object({
-      provider: z.string().nullable(),
+      packageManager: z.string(),
       message: z.string().nullable(),
-      commands: z.array(
+      scripts: z.array(
         z.object({
           name: z.string(),
-          source: z.string(),
-          origin: z.string(),
-          description: z.string().nullable(),
-          argumentHint: z.string().nullable(),
+          command: z.string(),
+          runCommand: z.string(),
+          source: z.enum(["package.json", "composer.json"]),
+          port: z.number().int().nullable(),
         }),
       ),
+    }),
+  },
+  runScript: {
+    // The client names a script; the server resolves what actually runs from
+    // the manifest, so no command text ever crosses the wire inbound.
+    input: z
+      .object({
+        projectId: z.string().min(1),
+        threadId: z.string().min(1),
+        name: z.string().min(1),
+        source: z.enum(["package.json", "composer.json"]),
+      })
+      .strict(),
+    output: z.object({
+      terminalId: z.string().nullable(),
+      runCommand: z.string().nullable(),
+      message: z.string().nullable(),
     }),
   },
   docs: {
@@ -107,10 +136,12 @@ export const rpcContract = defineRpcContract({
         z.object({
           path: z.string(),
           name: z.string(),
-          group: z.enum(["root", "docs", "other"]),
+          modifiedAtMs: z.number().nullable(),
         }),
       ),
       truncated: z.boolean(),
+      /** Docs beyond the mtime scan window, so the cap is never silent. */
+      unscannedCount: z.number().int(),
       message: z.string().nullable(),
     }),
   },
@@ -185,6 +216,72 @@ export default async function plugin(bb: BbPluginApi) {
     const sources = project.sources;
     const source = sources.find((entry) => entry.isDefault) ?? sources[0];
     return { project, source: source ?? null, sourceCount: sources.length };
+  }
+
+  function joinPath(root: string, relativePath: string): string {
+    return `${root.replace(/\/+$/, "")}/${relativePath}`;
+  }
+
+  /** Read a workspace file, returning null when it simply is not there. */
+  async function readOptionalFile(
+    projectId: string,
+    hostId: string,
+    path: string,
+  ): Promise<string | null> {
+    try {
+      const file = await bb.sdk.projects.fileContent({
+        projectId,
+        hostId,
+        path,
+      });
+      return file.contentEncoding === "utf8" ? file.content : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Manifest scripts for the project, plus the package manager to run them. */
+  async function loadProjectScripts(projectId: string): Promise<{
+    scripts: ProjectScript[];
+    packageManager: string;
+    message: string | null;
+  }> {
+    const { source } = await primarySource(projectId);
+    if (!source) {
+      return {
+        scripts: [],
+        packageManager: "npm",
+        message: "Project has no folder.",
+      };
+    }
+
+    const listing = await bb.sdk.projects.files({
+      projectId,
+      hostId: source.hostId,
+      limit: String(WORKSPACE_FILE_SCAN_LIMIT),
+    });
+    const packageManager = detectPackageManager(
+      listing.files.map((file) => file.path),
+    );
+
+    const [packageJson, composerJson] = await Promise.all([
+      readOptionalFile(projectId, source.hostId, "package.json"),
+      readOptionalFile(projectId, source.hostId, "composer.json"),
+    ]);
+
+    const scripts = collectProjectScripts({
+      packageJson,
+      composerJson,
+      packageManager,
+    });
+    return {
+      scripts,
+      packageManager,
+      message:
+        scripts.length === 0
+          ? "No scripts in package.json or composer.json."
+          : null,
+    };
   }
 
   /**
@@ -312,32 +409,39 @@ export default async function plugin(bb: BbPluginApi) {
       };
     },
 
-    async actions({ projectId }) {
-      const providers = await bb.sdk.providers.list();
-      const provider =
-        providers.find((entry) => entry.available) ?? providers[0];
-      if (!provider) {
+    async scripts({ projectId }) {
+      const { scripts, packageManager, message } =
+        await loadProjectScripts(projectId);
+      return { packageManager, message, scripts };
+    },
+
+    async runScript({ projectId, threadId, name, source }) {
+      // Re-read the manifest and match by name: the terminal only ever runs a
+      // command this server derived, never one the client supplied.
+      const { scripts } = await loadProjectScripts(projectId);
+      const script = scripts.find(
+        (entry) => entry.name === name && entry.source === source,
+      );
+      if (!script) {
         return {
-          provider: null,
-          message: "No provider is installed on this host.",
-          commands: [],
+          terminalId: null,
+          runCommand: null,
+          message: `No "${name}" script in ${source}.`,
         };
       }
 
-      const { commands } = await bb.sdk.projects.commands({
-        projectId,
-        provider: provider.id,
+      const terminal = await bb.sdk.terminals.create({
+        cols: TERMINAL_COLS,
+        rows: TERMINAL_ROWS,
+        scope: { kind: "thread", threadId },
+        start: { mode: "command", command: script.runCommand },
+        title: script.name,
       });
+      bb.log.info(`ran ${script.runCommand} in terminal ${terminal.id}`);
       return {
-        provider: provider.displayName,
+        terminalId: terminal.id,
+        runCommand: script.runCommand,
         message: null,
-        commands: commands.map((command) => ({
-          name: command.name,
-          source: command.source,
-          origin: command.origin,
-          description: command.description,
-          argumentHint: command.argumentHint,
-        })),
       };
     },
 
@@ -351,7 +455,12 @@ export default async function plugin(bb: BbPluginApi) {
 
       const { source } = await primarySource(projectId);
       if (!source) {
-        return { docs: [], truncated: false, message: "Project has no folder." };
+        return {
+          docs: [],
+          truncated: false,
+          unscannedCount: 0,
+          message: "Project has no folder.",
+        };
       }
 
       const listing = await bb.sdk.projects.files({
@@ -359,10 +468,42 @@ export default async function plugin(bb: BbPluginApi) {
         hostId: source.hostId,
         limit: String(WORKSPACE_FILE_SCAN_LIMIT),
       });
-      const docs = selectProjectDocs(listing.files, limit);
+      const selected = selectProjectDocs(listing.files, limit);
+
+      // Timestamps require a read each, so scan a bounded prefix of the
+      // ranked list and leave the rest without one.
+      const scanned = selected.slice(0, MTIME_SCAN_LIMIT);
+      const withTimes = await Promise.all(
+        scanned.map(async (doc) => {
+          try {
+            const file = await bb.sdk.files.read({
+              hostId: source.hostId,
+              path: joinPath(source.path, doc.path),
+            });
+            return { ...doc, modifiedAtMs: file.modifiedAtMs ?? null };
+          } catch {
+            return { ...doc, modifiedAtMs: null };
+          }
+        }),
+      );
+
+      // Newest first once we know the times; unscanned docs keep rank order
+      // behind them.
+      withTimes.sort(
+        (left, right) => (right.modifiedAtMs ?? 0) - (left.modifiedAtMs ?? 0),
+      );
+      const rest = selected
+        .slice(MTIME_SCAN_LIMIT)
+        .map((doc) => ({ ...doc, modifiedAtMs: null }));
+
       return {
-        docs,
-        truncated: listing.truncated || docs.length === limit,
+        docs: [...withTimes, ...rest].map(({ path, name, modifiedAtMs }) => ({
+          path,
+          name,
+          modifiedAtMs,
+        })),
+        truncated: listing.truncated || selected.length === limit,
+        unscannedCount: rest.length,
         message: null,
       };
     },

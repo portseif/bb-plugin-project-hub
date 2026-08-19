@@ -1,117 +1,116 @@
 import { useState } from "react";
-import { useBbNavigate, useRpc } from "@bb/plugin-sdk/app";
+import { useRpc } from "@bb/plugin-sdk/app";
+import { toast } from "sonner";
 import type { rpcContract } from "../server";
 import { useAsyncData } from "../hooks/useAsyncData";
-import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
+import { Section, SectionAction } from "./section";
+import { Icon } from "@/components/ui/icon";
 
-const COLLAPSED_COUNT = 8;
+const COLLAPSED_COUNT = 5;
+
+type ScriptSource = "package.json" | "composer.json";
 
 /**
- * The project's runnable slash commands and skills. Selecting one drops the
- * user on the compose screen with the command already typed, so the composer
- * — not this panel — owns provider, environment, and permission choices.
+ * Runnable manifest scripts. Activating one opens a terminal in this thread
+ * running it — the server resolves the actual command from the manifest, so
+ * only the script's name travels.
  */
-export function ProjectActions({ projectId }: { projectId: string }) {
+export function ProjectActions({
+  projectId,
+  threadId,
+}: {
+  projectId: string;
+  threadId: string;
+}) {
   const rpc = useRpc<typeof rpcContract>();
-  const navigate = useBbNavigate();
-  const [filter, setFilter] = useState("");
   const [isExpanded, setIsExpanded] = useState(false);
+  const [runningName, setRunningName] = useState<string | null>(null);
   const { data, error, isLoading } = useAsyncData(
-    () => rpc.call("actions", { projectId }),
+    () => rpc.call("scripts", { projectId }),
     [projectId],
   );
 
-  const query = filter.trim().toLowerCase();
-  const matches = (data?.commands ?? []).filter(
-    (command) =>
-      query.length === 0 ||
-      command.name.toLowerCase().includes(query) ||
-      (command.description ?? "").toLowerCase().includes(query),
-  );
-  const visible = isExpanded ? matches : matches.slice(0, COLLAPSED_COUNT);
+  const scripts = data?.scripts ?? [];
+  const visible = isExpanded ? scripts : scripts.slice(0, COLLAPSED_COUNT);
+
+  async function run(name: string, source: ScriptSource) {
+    if (runningName !== null) return;
+    setRunningName(name);
+    try {
+      const result = await rpc.call("runScript", {
+        projectId,
+        threadId,
+        name,
+        source,
+      });
+      if (result.message !== null) toast.error(result.message);
+      else toast.success(`Running ${result.runCommand}`);
+    } catch (cause) {
+      toast.error(
+        cause instanceof Error ? cause.message : "Could not start the script.",
+      );
+    } finally {
+      setRunningName(null);
+    }
+  }
 
   return (
-    <Card>
-      <CardHeader className="space-y-1">
-        <CardTitle>Project actions</CardTitle>
-        {data?.provider != null && (
-          <p className="text-xs text-muted-foreground">
-            Commands and skills available to {data.provider}.
-          </p>
-        )}
-      </CardHeader>
-      <CardContent className="space-y-3">
-        {isLoading && <p className="text-sm text-muted-foreground">Loading…</p>}
-        {error !== null && <p className="text-sm text-destructive">{error}</p>}
-        {data?.message != null && (
-          <p className="text-sm text-muted-foreground">{data.message}</p>
-        )}
+    <Section
+      title="Project Actions"
+      action={
+        scripts.length > COLLAPSED_COUNT ? (
+          <SectionAction onClick={() => setIsExpanded((value) => !value)}>
+            {isExpanded ? "Show less" : "View all"}
+          </SectionAction>
+        ) : undefined
+      }
+    >
+      {isLoading && <p className="text-sm text-muted-foreground">Loading…</p>}
+      {error !== null && <p className="text-sm text-destructive">{error}</p>}
+      {data?.message != null && (
+        <p className="text-sm text-muted-foreground">{data.message}</p>
+      )}
 
-        {data !== null && data.commands.length > 0 && (
-          <>
-            <Input
-              value={filter}
-              onChange={(event) => setFilter(event.target.value)}
-              placeholder="Filter actions"
-              className="h-8"
-            />
-            {matches.length === 0 ? (
-              <p className="text-sm text-muted-foreground">
-                No action matches “{filter}”.
-              </p>
-            ) : (
-              <ul className="space-y-1">
-                {visible.map((command) => (
-                  <li key={`${command.source}:${command.name}`}>
-                    <button
-                      type="button"
-                      className="w-full rounded-md px-2 py-1.5 text-left hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
-                      onClick={() =>
-                        navigate.toCompose({
-                          initialPrompt: `/${command.name} `,
-                          focusPrompt: true,
-                        })
-                      }
-                    >
-                      <span className="flex items-baseline gap-2">
-                        <span className="font-mono text-xs">
-                          /{command.name}
-                        </span>
-                        {command.argumentHint !== null && (
-                          <span className="font-mono text-xs text-muted-foreground">
-                            {command.argumentHint}
-                          </span>
-                        )}
-                        <span className="ml-auto shrink-0 text-[10px] uppercase tracking-wide text-muted-foreground">
-                          {command.origin}
-                        </span>
-                      </span>
-                      {command.description !== null && (
-                        <span className="mt-0.5 block truncate text-xs text-muted-foreground">
-                          {command.description}
-                        </span>
-                      )}
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-            {matches.length > COLLAPSED_COUNT && (
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() => setIsExpanded((value) => !value)}
-              >
-                {isExpanded
-                  ? "Show fewer"
-                  : `Show all ${matches.length} actions`}
-              </Button>
-            )}
-          </>
-        )}
-      </CardContent>
-    </Card>
+      <ul className="-mx-1">
+        {visible.map((script) => {
+          const isRunning = runningName === script.name;
+          return (
+            <li key={`${script.source}:${script.name}`}>
+              <div className="group flex items-center gap-2 rounded-md px-1 py-1.5 hover:bg-accent">
+                <button
+                  type="button"
+                  disabled={runningName !== null}
+                  onClick={() => void run(script.name, script.source)}
+                  title={script.command}
+                  aria-label={`Run ${script.runCommand}`}
+                  className="flex min-w-0 flex-1 items-center gap-2.5 text-left disabled:opacity-60 focus-visible:outline-none"
+                >
+                  <Icon
+                    name={isRunning ? "Loading" : "Play"}
+                    className={`size-4 shrink-0 text-emerald-500 ${isRunning ? "animate-spin" : ""}`}
+                    aria-hidden
+                  />
+                  <span className="min-w-0 truncate text-sm">
+                    {script.name}
+                  </span>
+                </button>
+
+                {script.port !== null && (
+                  <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
+                    :{script.port}
+                  </span>
+                )}
+                <span
+                  className="shrink-0 text-muted-foreground"
+                  title={script.runCommand}
+                >
+                  <Icon name="Terminal" className="size-4" aria-hidden />
+                </span>
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    </Section>
   );
 }

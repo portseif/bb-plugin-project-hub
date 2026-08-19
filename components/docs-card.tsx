@@ -1,14 +1,12 @@
+import { useState } from "react";
 import { Markdown, useRpc } from "@bb/plugin-sdk/app";
 import type { rpcContract } from "../server";
-import { useAsyncData } from "../hooks/useAsyncData";
+import { formatRelativeTime, useAsyncData } from "../hooks/useAsyncData";
+import { Section, SectionAction } from "./section";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Icon } from "@/components/ui/icon";
 
-const GROUP_LABEL: Record<string, string> = {
-  root: "Top level",
-  docs: "docs/",
-  other: "Elsewhere",
-};
+const COLLAPSED_COUNT = 6;
 
 export function ProjectDocs({
   projectId,
@@ -18,69 +16,78 @@ export function ProjectDocs({
   onOpenDoc: (path: string) => void;
 }) {
   const rpc = useRpc<typeof rpcContract>();
+  const [isExpanded, setIsExpanded] = useState(false);
   const { data, error, isLoading } = useAsyncData(
     () => rpc.call("docs", { projectId }),
     [projectId],
   );
 
-  const groups = ["root", "docs", "other"].map((group) => ({
-    group,
-    docs: (data?.docs ?? []).filter((doc) => doc.group === group),
-  }));
+  const docs = data?.docs ?? [];
+  const visible = isExpanded ? docs : docs.slice(0, COLLAPSED_COUNT);
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Project docs</CardTitle>
-      </CardHeader>
-      <CardContent className="space-y-3">
-        {isLoading && <p className="text-sm text-muted-foreground">Loading…</p>}
-        {error !== null && <p className="text-sm text-destructive">{error}</p>}
-        {data?.message != null && (
-          <p className="text-sm text-muted-foreground">{data.message}</p>
-        )}
-        {data !== null && data.docs.length === 0 && data.message === null && (
-          <p className="text-sm text-muted-foreground">
-            No markdown files in this project.
-          </p>
-        )}
+    <Section
+      title="Project Docs"
+      action={
+        docs.length > COLLAPSED_COUNT ? (
+          <SectionAction onClick={() => setIsExpanded((value) => !value)}>
+            {isExpanded ? "Show less" : "View all"}
+          </SectionAction>
+        ) : undefined
+      }
+    >
+      {isLoading && <p className="text-sm text-muted-foreground">Loading…</p>}
+      {error !== null && <p className="text-sm text-destructive">{error}</p>}
+      {data?.message != null && (
+        <p className="text-sm text-muted-foreground">{data.message}</p>
+      )}
+      {data !== null && docs.length === 0 && data.message === null && (
+        <p className="text-sm text-muted-foreground">No markdown files.</p>
+      )}
 
-        {groups.map(
-          ({ group, docs }) =>
-            docs.length > 0 && (
-              <div key={group} className="space-y-1">
-                <p className="text-[10px] uppercase tracking-wide text-muted-foreground">
-                  {GROUP_LABEL[group]}
-                </p>
-                <ul>
-                  {docs.map((doc) => (
-                    <li key={doc.path}>
-                      <button
-                        type="button"
-                        className="w-full truncate rounded-md px-2 py-1 text-left font-mono text-xs hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
-                        onClick={() => onOpenDoc(doc.path)}
-                      >
-                        {doc.path}
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            ),
-        )}
+      <ul className="-mx-1">
+        {visible.map((doc) => (
+          <li key={doc.path}>
+            <button
+              type="button"
+              onClick={() => onOpenDoc(doc.path)}
+              title={doc.path}
+              className="flex w-full items-center gap-2.5 rounded-md px-1 py-1.5 text-left hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
+            >
+              <Icon
+                name="FileText"
+                className="size-4 shrink-0 text-muted-foreground"
+                aria-hidden
+              />
+              <span className="min-w-0 flex-1 truncate text-sm">
+                {doc.name}
+              </span>
+              {doc.modifiedAtMs !== null && (
+                <span className="shrink-0 text-xs text-muted-foreground">
+                  {formatRelativeTime(doc.modifiedAtMs)}
+                </span>
+              )}
+            </button>
+          </li>
+        ))}
+      </ul>
 
-        {data?.truncated === true && (
-          <p className="text-xs text-muted-foreground">
-            The list is capped — raise “Max docs listed” in plugin settings to
-            see more.
-          </p>
-        )}
-      </CardContent>
-    </Card>
+      {isExpanded && (data?.unscannedCount ?? 0) > 0 && (
+        <p className="mt-2 text-xs text-muted-foreground">
+          {data?.unscannedCount} older doc
+          {data?.unscannedCount === 1 ? "" : "s"} listed without a timestamp.
+        </p>
+      )}
+      {data?.truncated === true && (
+        <p className="mt-1 text-xs text-muted-foreground">
+          List capped — raise “Max docs listed” in plugin settings.
+        </p>
+      )}
+    </Section>
   );
 }
 
-/** Full-body reader for one doc, replacing the card stack while open. */
+/** Full-body reader for one doc, replacing the sections while open. */
 export function DocReader({
   projectId,
   path,
@@ -97,7 +104,7 @@ export function DocReader({
   );
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 px-4 py-4">
       <div className="flex items-center gap-3">
         <Button size="sm" variant="outline" onClick={onBack}>
           Back

@@ -3,8 +3,9 @@ import { useRealtime, useRpc } from "@bb/plugin-sdk/app";
 import { toast } from "sonner";
 import type { rpcContract } from "../server";
 import { formatRelativeTime, useAsyncData } from "../hooks/useAsyncData";
+import { Section, SectionAction } from "./section";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Icon } from "@/components/ui/icon";
 
 const MAX_NOTE_LENGTH = 20_000;
 
@@ -12,6 +13,7 @@ export function ProjectNotes({ projectId }: { projectId: string }) {
   const rpc = useRpc<typeof rpcContract>();
   const [draft, setDraft] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [isComposing, setIsComposing] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
 
   const { data, error, isLoading, reload } = useAsyncData(
@@ -34,13 +36,18 @@ export function ProjectNotes({ projectId }: { projectId: string }) {
 
   const body = draft.trim();
 
+  function resetDraft() {
+    setDraft("");
+    setEditingId(null);
+    setIsComposing(false);
+  }
+
   async function save() {
     if (body.length === 0 || isSaving) return;
     setIsSaving(true);
     try {
       await rpc.call("saveNote", { projectId, id: editingId, body });
-      setDraft("");
-      setEditingId(null);
+      resetDraft();
       reload();
     } catch (cause) {
       toast.error(
@@ -54,10 +61,7 @@ export function ProjectNotes({ projectId }: { projectId: string }) {
   async function remove(id: string) {
     try {
       await rpc.call("deleteNote", { projectId, id });
-      if (editingId === id) {
-        setEditingId(null);
-        setDraft("");
-      }
+      if (editingId === id) resetDraft();
       reload();
     } catch (cause) {
       toast.error(
@@ -66,93 +70,93 @@ export function ProjectNotes({ projectId }: { projectId: string }) {
     }
   }
 
+  const notes = data?.notes ?? [];
+
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Project notes</CardTitle>
-      </CardHeader>
-      <CardContent className="space-y-3">
-        <textarea
-          value={draft}
-          maxLength={MAX_NOTE_LENGTH}
-          onChange={(event) => setDraft(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-              event.preventDefault();
-              void save();
-            }
-          }}
-          rows={3}
-          placeholder={
-            editingId === null
-              ? "Note something about this project…"
-              : "Editing an existing note…"
-          }
-          className="w-full resize-y rounded-md border border-border bg-background px-3 py-2 text-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-        />
-        <div className="flex items-center gap-2">
-          <Button size="sm" disabled={body.length === 0 || isSaving} onClick={() => void save()}>
-            {editingId === null ? "Add note" : "Save changes"}
-          </Button>
-          {editingId !== null && (
+    <Section
+      title="Project Notes"
+      action={
+        isComposing ? undefined : (
+          <SectionAction onClick={() => setIsComposing(true)}>
+            Add
+          </SectionAction>
+        )
+      }
+    >
+      {isComposing && (
+        <div className="mb-3 space-y-2">
+          <textarea
+            autoFocus
+            value={draft}
+            maxLength={MAX_NOTE_LENGTH}
+            onChange={(event) => setDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") resetDraft();
+              if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+                event.preventDefault();
+                void save();
+              }
+            }}
+            rows={3}
+            placeholder="Note something about this project…"
+            className="w-full resize-y rounded-md border border-border bg-background px-2.5 py-2 text-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          />
+          <div className="flex items-center gap-2">
             <Button
               size="sm"
-              variant="ghost"
-              onClick={() => {
-                setEditingId(null);
-                setDraft("");
-              }}
+              disabled={body.length === 0 || isSaving}
+              onClick={() => void save()}
             >
+              {editingId === null ? "Add note" : "Save"}
+            </Button>
+            <Button size="sm" variant="ghost" onClick={resetDraft}>
               Cancel
             </Button>
-          )}
-          <span className="ml-auto text-xs text-muted-foreground">⌘↵</span>
+            <span className="ml-auto text-xs text-muted-foreground">⌘↵</span>
+          </div>
         </div>
+      )}
 
-        {isLoading && data === null && (
-          <p className="text-sm text-muted-foreground">Loading notes…</p>
-        )}
-        {error !== null && <p className="text-sm text-destructive">{error}</p>}
+      {isLoading && data === null && (
+        <p className="text-sm text-muted-foreground">Loading…</p>
+      )}
+      {error !== null && <p className="text-sm text-destructive">{error}</p>}
+      {data !== null && notes.length === 0 && !isComposing && (
+        <p className="text-sm text-muted-foreground">No notes yet.</p>
+      )}
 
-        {data !== null && data.notes.length === 0 ? (
-          <p className="text-sm text-muted-foreground">No notes yet.</p>
-        ) : (
-          <ul className="space-y-2">
-            {(data?.notes ?? []).map((note) => (
-              <li
-                key={note.id}
-                className="rounded-md border border-border px-3 py-2"
+      <ul className="space-y-2">
+        {notes.map((note) => (
+          <li key={note.id} className="group">
+            <p className="whitespace-pre-wrap text-sm">{note.body}</p>
+            <div className="mt-0.5 flex items-center gap-1">
+              <span className="text-xs text-muted-foreground">
+                {formatRelativeTime(note.updatedAt)}
+              </span>
+              <button
+                type="button"
+                aria-label="Edit note"
+                className="ml-auto rounded p-1 text-muted-foreground opacity-0 hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none group-hover:opacity-100"
+                onClick={() => {
+                  setEditingId(note.id);
+                  setDraft(note.body);
+                  setIsComposing(true);
+                }}
               >
-                <p className="whitespace-pre-wrap text-sm">{note.body}</p>
-                <div className="mt-1.5 flex items-center gap-2">
-                  <span className="text-xs text-muted-foreground">
-                    {formatRelativeTime(note.updatedAt)}
-                  </span>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="ml-auto h-6 px-2 text-xs"
-                    onClick={() => {
-                      setEditingId(note.id);
-                      setDraft(note.body);
-                    }}
-                  >
-                    Edit
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="h-6 px-2 text-xs text-destructive"
-                    onClick={() => void remove(note.id)}
-                  >
-                    Delete
-                  </Button>
-                </div>
-              </li>
-            ))}
-          </ul>
-        )}
-      </CardContent>
-    </Card>
+                <Icon name="Edit" className="size-3.5" aria-hidden />
+              </button>
+              <button
+                type="button"
+                aria-label="Delete note"
+                className="rounded p-1 text-muted-foreground opacity-0 hover:text-destructive focus-visible:opacity-100 focus-visible:outline-none group-hover:opacity-100"
+                onClick={() => void remove(note.id)}
+              >
+                <Icon name="Trash2" className="size-3.5" aria-hidden />
+              </button>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </Section>
   );
 }

@@ -12,7 +12,8 @@ import type { rpcContract } from "./server";
 
 /**
  * Panel tabs receive only a threadId, so resolve the project before rendering
- * the hub. `layout: "padded"` means the host owns padding and scrolling here.
+ * the hub. `layout: "flush"` because the section dividers run edge to edge —
+ * this component owns padding and scrolling.
  */
 function ProjectHubPanel({ threadId }: PluginThreadPanelProps) {
   const rpc = useRpc<typeof rpcContract>();
@@ -21,29 +22,34 @@ function ProjectHubPanel({ threadId }: PluginThreadPanelProps) {
     [threadId],
   );
 
+  let content;
   if (isLoading) {
-    return <p className="text-sm text-muted-foreground">Loading project…</p>;
-  }
-  if (error !== null) {
-    return <p className="text-sm text-destructive">{error}</p>;
-  }
-  if (data?.projectId == null) {
-    return (
+    content = <p className="text-sm text-muted-foreground">Loading project…</p>;
+  } else if (error !== null) {
+    content = <p className="text-sm text-destructive">{error}</p>;
+  } else if (data?.projectId == null) {
+    content = (
       <p className="text-sm text-muted-foreground">
         This thread has no project.
       </p>
     );
+  } else {
+    return (
+      <div className="h-full overflow-y-auto">
+        <HubBody projectId={data.projectId} threadId={threadId} />
+      </div>
+    );
   }
 
-  return <HubBody projectId={data.projectId} />;
+  return <div className="h-full overflow-y-auto px-4 py-4">{content}</div>;
 }
 
 export default definePluginApp((app) => {
   app.slots.threadPanelAction({
     id: "hub",
     title: "Project Hub",
-    icon: "Compass",
+    icon: "FolderGit",
     component: ProjectHubPanel,
-    layout: "padded",
+    layout: "flush",
   });
 });
